@@ -423,3 +423,124 @@ client.on('interactionCreate', async (interaction) => {
             `Log Kanal ID: \`${LOG_KANAL_ID || 'Yok'}\``,
             `Oto-Rol ID: \`${OTO_ROL_ID || 'Yok'}\``,
             `Ticket Kategori ID: \`${TICKET_KATEGORI_ID || 'Yok'}\``,
+            `Ticket Yetkili Rol ID: \`${TICKET_YETKILI_ROL_ID || 'Yok'}\``
+          ].join('\n'),
+          ephemeral: true
+        });
+      }
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket_form_')) {
+      const kategoriKey = interaction.customId.replace('ticket_form_', '');
+      const konuBasligi = interaction.fields.getTextInputValue('ticket_konu').trim();
+      const aciklamaMetni = interaction.fields.getTextInputValue('ticket_detay').trim();
+
+      await interaction.deferReply({ ephemeral: true });
+      await yeniTicketKanaliAc(interaction, kategoriKey, konuBasligi, aciklamaMetni);
+      return;
+    }
+  } catch (err) {
+    console.error('Etkilesim hatasi:', err.message);
+    if (!interaction.replied && !interaction.deferred) {
+      await interaction.reply({ content: 'İşlem sırasında bir hata oluştu.', ephemeral: true }).catch(() => null);
+    }
+  }
+});
+
+client.on('messageCreate', async (message) => {
+  try {
+    if (message.author.bot || !message.guild || !message.content.startsWith(PREFIX)) return;
+
+    const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
+    const komut = (args.shift() || '').toLowerCase();
+
+    if (komut === 'ticketpanel') {
+      if (!message.member.permissions.has(PermissionsBitField.Flags.ManageChannels)) {
+        return message.reply('Destek telsizini gondermek icin **Kanallari Yonet** yetkin olmali.');
+      }
+      return message.channel.send(destekTelsiziMesajiOlustur(message.guild));
+    }
+
+    if (komut === 'panel') {
+      if (!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) {
+        return message.reply('Bu komutu kullanmak icin yetkin yok.');
+      }
+      return message.channel.send(panelMesajiOlustur());
+    }
+
+    if (komut === 'sesyenile') {
+      await anaSesKanalinaBaglan(message.guild);
+      return message.reply('Ses kanalina baglanti yenilendi.');
+    }
+
+    if (komut === 'at' || komut === 'kick') {
+      if (!message.member.permissions.has(PermissionsBitField.Flags.KickMembers)) {
+        return message.reply('Uyeleri atma yetkin yok.');
+      }
+      const hedef = message.mentions.members.first();
+      if (!hedef) return message.reply('Kullanim: `!at @kullanici [sebep]`');
+      if (!hedef.kickable) return message.reply('Bu kullaniciyi atamiyorum (rol veya yetki siniri).');
+
+      const sebep = args.slice(1).join(' ') || 'Sebep belirtilmedi';
+      await hedef.kick(`${sebep} (Islem: ${message.author.tag})`);
+      await message.reply(`**${hedef.user.tag}** sunucudan atildi. Sebep: ${sebep}`);
+      await logGonder(
+        message.guild,
+        'Uye Atildi (Kick)',
+        `**Hedef:** ${hedef.user.tag} (${hedef.id})\n**Yetkili:** ${message.author.tag}\n**Sebep:** ${sebep}`,
+        0xfee75c
+      );
+      return;
+    }
+
+    if (komut === 'ban') {
+      if (!message.member.permissions.has(PermissionsBitField.Flags.BanMembers)) {
+        return message.reply('Uyeleri yasaklama yetkin yok.');
+      }
+      const hedef = message.mentions.members.first();
+      if (!hedef) return message.reply('Kullanim: `!ban @kullanici [sebep]`');
+      if (!hedef.bannable) return message.reply('Bu kullaniciyi yasaklayamiyorum (rol veya yetki siniri).');
+
+      const sebep = args.slice(1).join(' ') || 'Sebep belirtilmedi';
+      await hedef.ban({ reason: `${sebep} (Islem: ${message.author.tag})` });
+      await message.reply(`**${hedef.user.tag}** sunucudan yasaklandi. Sebep: ${sebep}`);
+      await logGonder(
+        message.guild,
+        'Uye Yasaklandi (Ban)',
+        `**Hedef:** ${hedef.user.tag} (${hedef.id})\n**Yetkili:** ${message.author.tag}\n**Sebep:** ${sebep}`,
+        0xed4245
+      );
+      return;
+    }
+
+    if (komut === 'mute') {
+      if (!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) {
+        return message.reply('Uyeleri susturma yetkin yok.');
+      }
+      const hedef = message.mentions.members.first();
+      if (!hedef) return message.reply('Kullanim: `!mute @kullanici [dakika] [sebep]`');
+      if (!hedef.moderatable) return message.reply('Bu kullaniciyi susturamiyorum (rol veya yetki siniri).');
+
+      const dakika = parseInt(args[1], 10);
+      const sureDakika = Number.isFinite(dakika) && dakika > 0 ? dakika : 10;
+      const sebep =
+        Number.isFinite(dakika) && dakika > 0
+          ? args.slice(2).join(' ') || 'Sebep belirtilmedi'
+          : args.slice(1).join(' ') || 'Sebep belirtilmedi';
+
+      await hedef.timeout(sureDakika * 60 * 1000, `${sebep} (Islem: ${message.author.tag})`);
+      await message.reply(`**${hedef.user.tag}** **${sureDakika} dakika** susturuldu. Sebep: ${sebep}`);
+      await logGonder(
+        message.guild,
+        'Uye Susturuldu (Mute)',
+        `**Hedef:** ${hedef.user.tag} (${hedef.id})\n**Sure:** ${sureDakika} dakika\n**Yetkili:** ${message.author.tag}\n**Sebep:** ${sebep}`,
+        0xfee75c
+      );
+    }
+  } catch (err) {
+    console.error('Komut islenirken hata:', err.message);
+    message.reply(`Islem sirasinda hata olustu: \`${err.message}\``).catch(() => null);
+  }
+});
+
+client.login(TOKEN);
