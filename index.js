@@ -5,25 +5,13 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  ModalBuilder,
-  TextInputBuilder,
-  TextInputStyle,
   EmbedBuilder
 } = require('discord.js');
 const {
   joinVoiceChannel,
-  createAudioPlayer,
-  createAudioResource,
-  AudioPlayerStatus,
   VoiceConnectionStatus,
   entersState
 } = require('@discordjs/voice');
-const ytdl = require('@distube/ytdl-core');
-const ytSearch = require('yt-search');
-const ffmpegPath = require('ffmpeg-static');
-
-// Bazı ortamlarda ffmpeg yolunu açıkça belirtmek için
-process.env.FFMPEG_PATH = ffmpegPath;
 
 const TOKEN = process.env.TOKEN;
 const LOG_KANAL_ID = process.env.LOG_KANAL_ID;
@@ -36,6 +24,14 @@ if (!TOKEN) {
   process.exit(1);
 }
 
+process.on('unhandledRejection', (reason) => {
+  console.error('Yakalanmayan Promise hatasi:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('Yakalanmayan istisna:', err);
+});
+
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
@@ -45,10 +41,6 @@ const client = new Client({
     GatewayIntentBits.GuildVoiceStates
   ]
 });
-
-const player = createAudioPlayer();
-let activeConnection = null;
-let currentSongTitle = null;
 
 async function logGonder(guild, baslik, aciklama, renk = 0x2b2d31) {
   if (!LOG_KANAL_ID || !guild) return;
@@ -72,65 +64,38 @@ async function anaSesKanalinaBaglan(guild) {
     return null;
   }
 
-  const connection = joinVoiceChannel({
-    channelId: kanal.id,
-    guildId: guild.id,
-    adapterCreator: guild.voiceAdapterCreator,
-    selfDeaf: true
-  });
+  try {
+    const connection = joinVoiceChannel({
+      channelId: kanal.id,
+      guildId: guild.id,
+      adapterCreator: guild.voiceAdapterCreator,
+      selfDeaf: true
+    });
 
-  connection.subscribe(player);
-  activeConnection = connection;
+    connection.on('error', (err) => {
+      console.error('Ses baglantisi hatasi:', err.message);
+    });
 
-  connection.on(VoiceConnectionStatus.Disconnected, async () => {
-    try {
-      await Promise.race([
-        entersState(connection, VoiceConnectionStatus.Signalling, 5000),
-        entersState(connection, VoiceConnectionStatus.Connecting, 5000)
-      ]);
-    } catch {
-      connection.destroy();
-      setTimeout(() => anaSesKanalinaBaglan(guild), 5000);
-    }
-  });
+    connection.on(VoiceConnectionStatus.Disconnected, async () => {
+      try {
+        await Promise.race([
+          entersState(connection, VoiceConnectionStatus.Signalling, 5000),
+          entersState(connection, VoiceConnectionStatus.Connecting, 5000)
+        ]);
+      } catch {
+        try {
+          connection.destroy();
+        } catch {}
+        setTimeout(() => anaSesKanalinaBaglan(guild), 5000);
+      }
+    });
 
-  return connection;
-}
-
-async function sarkiCal(guild, aramaMetni, hedefKanal) {
-  const conn = await anaSesKanalinaBaglan(guild);
-  if (!conn) {
-    return hedefKanal.send('Ses kanalina baglanilamadi. `SES_KANAL_ID` ayarini kontrol et.');
+    return connection;
+  } catch (err) {
+    console.error('Ses kanalina baglanirken hata:', err.message);
+    return null;
   }
-
-  const aramaSonucu = await ytSearch(aramaMetni);
-  const video = aramaSonucu?.videos?.[0];
-
-  if (!video || !video.url) {
-    return hedefKanal.send(`"${aramaMetni}" icin sarkı bulunamadi.`);
-  }
-
-  const stream = ytdl(video.url, {
-    filter: 'audioonly',
-    quality: 'highestaudio',
-    highWaterMark: 1 << 25
-  });
-
-  const resource = createAudioResource(stream);
-  currentSongTitle = video.title;
-  player.play(resource);
-
-  return hedefKanal.send(`Caliniyor: **${video.title}** (${video.timestamp})`);
 }
-
-player.on(AudioPlayerStatus.Idle, () => {
-  currentSongTitle = null;
-});
-
-player.on('error', (err) => {
-  console.error('Ses oynatici hatasi:', err.message);
-  currentSongTitle = null;
-});
 
 function panelMesajiOlustur() {
   const embed = new EmbedBuilder()
@@ -140,28 +105,23 @@ function panelMesajiOlustur() {
         '**Moderasyon Komutlari:**',
         '`!at @uye [sebep]` • `!ban @uye [sebep]` • `!mute @uye [dakika] [sebep]`',
         '',
-        '**Muzik Komutlari:**',
-        '`!cal <sarki adi>` • `!dur`',
+        '**Ses Baglantisi:**',
+        '`7/24 Ses Kanalinda Kalma` • `!sesyenile`',
         '',
-        `**Oto-Rol:** ${OTO_ROL_ID ? `<@&${OTO_ROL_ID}>` : 'Ayarlanmadi (`OTO_ROL_ID`)'}`,
-        `**Aktif Sarkı:** ${currentSongTitle ? `**${currentSongTitle}**` : 'Yok'}`
+        `**Oto-Rol:** ${OTO_ROL_ID ? `<@&${OTO_ROL_ID}>` : 'Ayarlanmadi (`OTO_ROL_ID`)'}`
       ].join('\n')
     )
     .setColor(0x5865f2);
 
   const satir1 = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
-      .setCustomId('panel_sarki_modal')
-      .setLabel('Sarki Cal')
-      .setStyle(ButtonStyle.Primary),
-    new ButtonBuilder()
-      .setCustomId('panel_sarki_dur')
-      .setLabel('Sarkiyi Durdur')
-      .setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder()
       .setCustomId('panel_ses_yenile')
       .setLabel('Ses Kanalina Don')
-      .setStyle(ButtonStyle.Success)
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId('panel_durum')
+      .setLabel('Ayar Durumu')
+      .setStyle(ButtonStyle.Secondary)
   );
 
   return { embeds: [embed], components: [satir1] };
@@ -205,134 +165,119 @@ client.on('guildMemberAdd', async (member) => {
 });
 
 client.on('interactionCreate', async (interaction) => {
-  if (interaction.isButton()) {
+  try {
+    if (!interaction.isButton()) return;
+
     if (!interaction.memberPermissions?.has(PermissionsBitField.Flags.ModerateMembers)) {
       return interaction.reply({ content: 'Bu paneli kullanma yetkin yok.', ephemeral: true });
-    }
-
-    if (interaction.customId === 'panel_sarki_modal') {
-      const modal = new ModalBuilder()
-        .setCustomId('modal_sarki_adi')
-        .setTitle('Sarki Ismi Gir');
-
-      const input = new TextInputBuilder()
-        .setCustomId('sarki_adi_input')
-        .setLabel('Calmak istedigin sarki adi')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(true);
-
-      modal.addComponents(new ActionRowBuilder().addComponents(input));
-      return interaction.showModal(modal);
-    }
-
-    if (interaction.customId === 'panel_sarki_dur') {
-      player.stop();
-      currentSongTitle = null;
-      return interaction.reply({ content: 'Sarki durduruldu.', ephemeral: true });
     }
 
     if (interaction.customId === 'panel_ses_yenile') {
       await anaSesKanalinaBaglan(interaction.guild);
       return interaction.reply({ content: 'Ses kanalina baglanti yenilendi.', ephemeral: true });
     }
-  }
 
-  if (interaction.isModalSubmit() && interaction.customId === 'modal_sarki_adi') {
-    const sarkiAdi = interaction.fields.getTextInputValue('sarki_adi_input').trim();
-    await interaction.deferReply({ ephemeral: true });
-    await sarkiCal(interaction.guild, sarkiAdi, interaction.channel);
-    return interaction.editReply({ content: `"${sarkiAdi}" araniyor ve caliniyor.` });
+    if (interaction.customId === 'panel_durum') {
+      return interaction.reply({
+        content: [
+          `Ses Kanal ID: \`${SES_KANAL_ID || 'Yok'}\``,
+          `Log Kanal ID: \`${LOG_KANAL_ID || 'Yok'}\``,
+          `Oto-Rol ID: \`${OTO_ROL_ID || 'Yok'}\``
+        ].join('\n'),
+        ephemeral: true
+      });
+    }
+  } catch (err) {
+    console.error('Etkilesim hatasi:', err.message);
   }
 });
 
 client.on('messageCreate', async (message) => {
-  if (message.author.bot || !message.guild || !message.content.startsWith(PREFIX)) return;
+  try {
+    if (message.author.bot || !message.guild || !message.content.startsWith(PREFIX)) return;
 
-  const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
-  const komut = (args.shift() || '').toLowerCase();
+    const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
+    const komut = (args.shift() || '').toLowerCase();
 
-  if (komut === 'panel') {
-    if (!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) {
-      return message.reply('Bu komutu kullanmak icin yetkin yok.');
+    if (komut === 'panel') {
+      if (!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) {
+        return message.reply('Bu komutu kullanmak icin yetkin yok.');
+      }
+      return message.channel.send(panelMesajiOlustur());
     }
-    return message.channel.send(panelMesajiOlustur());
-  }
 
-  if (komut === 'cal' || komut === 'play') {
-    const sorgu = args.join(' ').trim();
-    if (!sorgu) return message.reply('Kullanim: `!cal <sarki adi>`');
-    return sarkiCal(message.guild, sorgu, message.channel);
-  }
-
-  if (komut === 'dur' || komut === 'stop') {
-    player.stop();
-    currentSongTitle = null;
-    return message.reply('Sarki durduruldu.');
-  }
-
-  if (komut === 'at' || komut === 'kick') {
-    if (!message.member.permissions.has(PermissionsBitField.Flags.KickMembers)) {
-      return message.reply('Uyeleri atma yetkin yok.');
+    if (komut === 'sesyenile') {
+      await anaSesKanalinaBaglan(message.guild);
+      return message.reply('Ses kanalina baglanti yenilendi.');
     }
-    const hedef = message.mentions.members.first();
-    if (!hedef) return message.reply('Kullanim: `!at @kullanici [sebep]`');
-    if (!hedef.kickable) return message.reply('Bu kullaniciyi atamiyorum (rol veya yetki siniri).');
 
-    const sebep = args.slice(1).join(' ') || 'Sebep belirtilmedi';
-    await hedef.kick(`${sebep} (Islem: ${message.author.tag})`);
-    await message.reply(`**${hedef.user.tag}** sunucudan atildi. Sebep: ${sebep}`);
-    await logGonder(
-      message.guild,
-      'Uye Atildi (Kick)',
-      `**Hedef:** ${hedef.user.tag} (${hedef.id})\n**Yetkili:** ${message.author.tag}\n**Sebep:** ${sebep}`,
-      0xfee75c
-    );
-    return;
-  }
+    if (komut === 'at' || komut === 'kick') {
+      if (!message.member.permissions.has(PermissionsBitField.Flags.KickMembers)) {
+        return message.reply('Uyeleri atma yetkin yok.');
+      }
+      const hedef = message.mentions.members.first();
+      if (!hedef) return message.reply('Kullanim: `!at @kullanici [sebep]`');
+      if (!hedef.kickable) return message.reply('Bu kullaniciyi atamiyorum (rol veya yetki siniri).');
 
-  if (komut === 'ban') {
-    if (!message.member.permissions.has(PermissionsBitField.Flags.BanMembers)) {
-      return message.reply('Uyeleri yasaklama yetkin yok.');
+      const sebep = args.slice(1).join(' ') || 'Sebep belirtilmedi';
+      await hedef.kick(`${sebep} (Islem: ${message.author.tag})`);
+      await message.reply(`**${hedef.user.tag}** sunucudan atildi. Sebep: ${sebep}`);
+      await logGonder(
+        message.guild,
+        'Uye Atildi (Kick)',
+        `**Hedef:** ${hedef.user.tag} (${hedef.id})\n**Yetkili:** ${message.author.tag}\n**Sebep:** ${sebep}`,
+        0xfee75c
+      );
+      return;
     }
-    const hedef = message.mentions.members.first();
-    if (!hedef) return message.reply('Kullanim: `!ban @kullanici [sebep]`');
-    if (!hedef.bannable) return message.reply('Bu kullaniciyi yasaklayamiyorum (rol veya yetki siniri).');
 
-    const sebep = args.slice(1).join(' ') || 'Sebep belirtilmedi';
-    await hedef.ban({ reason: `${sebep} (Islem: ${message.author.tag})` });
-    await message.reply(`**${hedef.user.tag}** sunucudan yasaklandi. Sebep: ${sebep}`);
-    await logGonder(
-      message.guild,
-      'Uye Yasaklandi (Ban)',
-      `**Hedef:** ${hedef.user.tag} (${hedef.id})\n**Yetkili:** ${message.author.tag}\n**Sebep:** ${sebep}`,
-      0xed4245
-    );
-    return;
-  }
+    if (komut === 'ban') {
+      if (!message.member.permissions.has(PermissionsBitField.Flags.BanMembers)) {
+        return message.reply('Uyeleri yasaklama yetkin yok.');
+      }
+      const hedef = message.mentions.members.first();
+      if (!hedef) return message.reply('Kullanim: `!ban @kullanici [sebep]`');
+      if (!hedef.bannable) return message.reply('Bu kullaniciyi yasaklayamiyorum (rol veya yetki siniri).');
 
-  if (komut === 'mute') {
-    if (!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) {
-      return message.reply('Uyeleri susturma yetkin yok.');
+      const sebep = args.slice(1).join(' ') || 'Sebep belirtilmedi';
+      await hedef.ban({ reason: `${sebep} (Islem: ${message.author.tag})` });
+      await message.reply(`**${hedef.user.tag}** sunucudan yasaklandi. Sebep: ${sebep}`);
+      await logGonder(
+        message.guild,
+        'Uye Yasaklandi (Ban)',
+        `**Hedef:** ${hedef.user.tag} (${hedef.id})\n**Yetkili:** ${message.author.tag}\n**Sebep:** ${sebep}`,
+        0xed4245
+      );
+      return;
     }
-    const hedef = message.mentions.members.first();
-    if (!hedef) return message.reply('Kullanim: `!mute @kullanici [dakika] [sebep]`');
-    if (!hedef.moderatable) return message.reply('Bu kullaniciyi susturamiyorum (rol veya yetki siniri).');
 
-    const dakika = parseInt(args[1], 10);
-    const sureDakika = Number.isFinite(dakika) && dakika > 0 ? dakika : 10;
-    const sebep =
-      Number.isFinite(dakika) && dakika > 0
-        ? args.slice(2).join(' ') || 'Sebep belirtilmedi'
-        : args.slice(1).join(' ') || 'Sebep belirtilmedi';
+    if (komut === 'mute') {
+      if (!message.member.permissions.has(PermissionsBitField.Flags.ModerateMembers)) {
+        return message.reply('Uyeleri susturma yetkin yok.');
+      }
+      const hedef = message.mentions.members.first();
+      if (!hedef) return message.reply('Kullanim: `!mute @kullanici [dakika] [sebep]`');
+      if (!hedef.moderatable) return message.reply('Bu kullaniciyi susturamiyorum (rol veya yetki siniri).');
 
-    await hedef.timeout(sureDakika * 60 * 1000, `${sebep} (Islem: ${message.author.tag})`);
-    await message.reply(`**${hedef.user.tag}** **${sureDakika} dakika** susturuldu. Sebep: ${sebep}`);
-    await logGonder(
-      message.guild,
-      'Uye Susturuldu (Mute)',
-      `**Hedef:** ${hedef.user.tag} (${hedef.id})\n**Sure:** ${sureDakika} dakika\n**Yetkili:** ${message.author.tag}\n**Sebep:** ${sebep}`,
-      0xfee75c
-    );
+      const dakika = parseInt(args[1], 10);
+      const sureDakika = Number.isFinite(dakika) && dakika > 0 ? dakika : 10;
+      const sebep =
+        Number.isFinite(dakika) && dakika > 0
+          ? args.slice(2).join(' ') || 'Sebep belirtilmedi'
+          : args.slice(1).join(' ') || 'Sebep belirtilmedi';
+
+      await hedef.timeout(sureDakika * 60 * 1000, `${sebep} (Islem: ${message.author.tag})`);
+      await message.reply(`**${hedef.user.tag}** **${sureDakika} dakika** susturuldu. Sebep: ${sebep}`);
+      await logGonder(
+        message.guild,
+        'Uye Susturuldu (Mute)',
+        `**Hedef:** ${hedef.user.tag} (${hedef.id})\n**Sure:** ${sureDakika} dakika\n**Yetkili:** ${message.author.tag}\n**Sebep:** ${sebep}`,
+        0xfee75c
+      );
+    }
+  } catch (err) {
+    console.error('Komut islenirken hata:', err.message);
+    message.reply(`Islem sirasinda hata olustu: \`${err.message}\``).catch(() => null);
   }
 });
 
